@@ -1,0 +1,45 @@
+# Ultimate Smash Wars 3.5 - build the iPhone IPA (for SideStore) on Codemagic instead of GitHub Actions.
+# Put this file at the TOP of the iOS repo (next to lsw_ios_1.zip / lsw_ios_2.zip), connect the repo in Codemagic,
+# pick the "Build IPA for SideStore" workflow and press Start new build. The IPA appears under Artifacts when it finishes.
+# Free personal accounts get 500 Mac minutes a month; one build takes about 15-20.
+workflows:
+  ios-ipa:
+    name: Build IPA for SideStore
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Unpack the project (lsw_ios_1.zip + lsw_ios_2.zip)
+        script: |
+          set -e
+          dest="$CM_BUILD_DIR/proj"; rm -rf "$dest"; mkdir -p "$dest"
+          zips=$(find . -name 'lsw_ios*.zip' -not -path './.git/*' -not -path './proj/*' | sort)
+          [ -n "$zips" ] || { echo "No lsw_ios_1.zip / lsw_ios_2.zip in the repo"; exit 1; }
+          for z in $zips; do echo "Unpacking $z"; unzip -q -o "$z" -d "$dest"; done
+          mk=$(find "$dest" -name Makefile.3ds | head -1)
+          [ -n "$mk" ] || { echo "Makefile.3ds not found - upload both lsw_ios zips"; exit 1; }
+          proj=$(dirname "$mk")
+          [ -f "$proj/ios/build_ios.sh" ] || { echo "ios/build_ios.sh missing in the project"; exit 1; }
+          if [ -f "$proj/gfx_hd/hbg8.png" ]; then rm -f "$proj/gfx_hd/hbg8.jpg"; fi
+          echo "PROJECT_DIR=$proj" >> "$CM_ENV"
+          echo "Building $proj (build id $(cat "$proj/BUILD_ID.txt"))"
+      - name: Pack the game assets
+        script: |
+          set -e
+          cd "$PROJECT_DIR"
+          python3 -m pip install --quiet pillow numpy || python3 -m pip install --quiet --break-system-packages pillow numpy
+          [ -d gfx ] || tar xf gfx_pngs.tar
+          python3 tools/pack_assets.py
+          ls -la pc_assets/assets.pak
+      - name: Build the IPA
+        script: |
+          cd "$PROJECT_DIR"
+          bash ios/build_ios.sh 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ $status -ne 0 ]; then echo "===== ERRORS ====="; grep -E 'error:|Undefined symbols|ld: |\*\* BUILD FAILED|not found' -A3 build.log | head -80 || true; fi
+          mkdir -p "$CM_BUILD_DIR/out"; cp -f out/UltimateSmashWars.ipa "$CM_BUILD_DIR/out/" 2>/dev/null || true; cp -f build.log "$CM_BUILD_DIR/out/" || true
+          exit $status
+    artifacts:
+      - out/*.ipa
+      - out/build.log
